@@ -3,6 +3,7 @@ import { redis, orderKey } from "@/lib/redis";
 import { uploadBase64Image } from "@/lib/cloudinary";
 import { runTryOn } from "@/lib/replicate";
 import { sendResultEmail } from "@/lib/email";
+import { getResend } from "@/lib/resend"
 
 /**
  * IMPORTANT:
@@ -13,6 +14,7 @@ import { sendResultEmail } from "@/lib/email";
  * 
  * Nanti kamu tinggal cocokkan field aslinya dari Lynk dashboard webhook logs.
  */
+export const runtime = "nodejs";
 export async function POST(req: Request) {
   try {
     const url = new URL(req.url);
@@ -25,6 +27,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "orderId tidak ditemukan" }, { status: 400 });
     }
 
+    
     // status paid? (sesuaikan dengan payload Lynk kamu)
     const paid =
       body.status === "PAID" ||
@@ -95,7 +98,7 @@ export async function POST(req: Request) {
     // 4) (Opsional) re-upload output ke Cloudinary biar permanen
     await redis.hset(orderKey(orderId), { status: "SAVING_OUTPUT" });
     const resultUrl = outputUrl; // V1 langsung pakai outputUrl; V2 uploadBase64Image kalau output base64
-
+const resend = getResend();
     // 5) Save status + email
     await redis.hset(orderKey(orderId), {
       status: "DONE",
