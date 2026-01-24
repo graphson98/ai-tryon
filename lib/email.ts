@@ -1,6 +1,18 @@
 import { Resend } from "resend";
 
-const resend = new Resend(process.env.RESEND_API_KEY!);
+let _resend: Resend | null = null;
+
+function getResend() {
+  if (_resend) return _resend;
+
+  const key = process.env.RESEND_API_KEY;
+  if (!key) {
+    throw new Error("Missing RESEND_API_KEY (set di Vercel Environment Variables)");
+  }
+
+  _resend = new Resend(key);
+  return _resend;
+}
 
 export async function sendResultEmail(params: {
   to: string;
@@ -9,8 +21,15 @@ export async function sendResultEmail(params: {
 }) {
   const { to, orderId, resultUrl } = params;
 
+  const from = process.env.RESEND_FROM;
+  if (!from) {
+    throw new Error("Missing RESEND_FROM (set di Vercel Environment Variables)");
+  }
+
+  const resend = getResend();
+
   await resend.emails.send({
-    from: process.env.RESEND_FROM!,
+    from,
     to,
     subject: "Hasil Foto Siap! (Sistem Try-On)",
     html: `
