@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getRedis, orderKey } from "@/lib/redis";
 
 /**
  * Webhook Lynk -> (paid) -> ambil order di Redis -> upload -> try-on -> email result
@@ -44,7 +45,7 @@ export async function POST(req: Request) {
       body.paid === true;
 
     // Lazy import (baru jalan ketika webhook beneran dipanggil)
-    const { redis, orderKey } = await import("@/lib/redis");
+    const redis = getRedis();
 
     if (!paid) {
       await redis.hset(orderKey(orderId), { status: "WEBHOOK_RECEIVED_NOT_PAID" });

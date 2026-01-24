@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { CreateOrderSchema } from "@/lib/validators";
-import { redis, orderKey } from "@/lib/redis";
+import { getRedis, orderKey } from "@/lib/redis";
 
 function makeOrderId() {
   return `ORD-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`.toUpperCase();
@@ -16,6 +16,7 @@ export async function POST(req: Request) {
 
     const { email, category, imageBase64 } = parsed.data;
     const orderId = makeOrderId();
+    const redis = getRedis();
 
     // Simpan order status = WAITING_PAYMENT
     await redis.hset(orderKey(orderId), {
