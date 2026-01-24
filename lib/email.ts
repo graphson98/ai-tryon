@@ -1,18 +1,4 @@
-import { Resend } from "resend";
-
-let _resend: Resend | null = null;
-
-function getResend() {
-  if (_resend) return _resend;
-
-  const key = process.env.RESEND_API_KEY;
-  if (!key) {
-    throw new Error("Missing RESEND_API_KEY (set di Vercel Environment Variables)");
-  }
-
-  _resend = new Resend(key);
-  return _resend;
-}
+import { getResend } from "@/lib/resend";
 
 export async function sendResultEmail(params: {
   to: string;
@@ -22,9 +8,7 @@ export async function sendResultEmail(params: {
   const { to, orderId, resultUrl } = params;
 
   const from = process.env.RESEND_FROM;
-  if (!from) {
-    throw new Error("Missing RESEND_FROM (set di Vercel Environment Variables)");
-  }
+  if (!from) throw new Error("Missing RESEND_FROM");
 
   const resend = getResend();
 
@@ -37,7 +21,7 @@ export async function sendResultEmail(params: {
         <h2>Hasil kamu sudah jadi ✅</h2>
         <p>Order ID: <b>${orderId}</b></p>
         <p>Download / lihat hasil:</p>
-        <p><a href="${resultUrl}">${resultUrl}</a></p>
+        <p><a href="${params.resultUrl}">${params.resultUrl}</a></p>
         <hr/>
         <p style="color:#666">Ruang Sistem Hidup</p>
       </div>
