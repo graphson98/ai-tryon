@@ -2,46 +2,51 @@ import { NextResponse } from "next/server";
 import { CreateOrderSchema } from "@/lib/validators";
 import { getRedis, orderKey } from "@/lib/redis";
 
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
 function makeOrderId() {
-  return `ORD-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`.toUpperCase();
+  return `ORD-${Date.now()}-${Math.random().toString(16).slice(2, 8).toUpperCase()}`;
 }
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
+    const body = await req.json().catch(() => null);
     const parsed = CreateOrderSchema.safeParse(body);
+
     if (!parsed.success) {
-      return NextResponse.json({ error: "Input tidak valid", details: parsed.error.flatten() }, { status: 400 });
+      return NextResponse.json(
+        { error: "Input tidak valid", detail: parsed.error.flatten() },
+        { status: 400 }
+      );
     }
 
-    const { email, category, imageBase64 } = parsed.data;
-    const orderId = makeOrderId();
-    const redis = getRedis();
+    const { email, category, garmentImageUrl } = parsed.data;
 
-    // Simpan order status = WAITING_PAYMENT
+    const redis = getRedis();
+    const orderId = makeOrderId();
+
+    // Simpan data order
     await redis.hset(orderKey(orderId), {
       orderId,
       email,
       category,
-      imageBase64, // V1 simpan sementara; nanti versi lebih rapi: upload dulu ke cloudinary
-      status: "WAITING_PAYMENT",
+      garmentImageUrl,
+      status: "CREATED",
       createdAt: new Date().toISOString(),
     });
 
-    // URL Lynk produk kamu (tetap)
-    // NOTE: Lynk tidak selalu support passing metadata.
-    // Kita tambahin ?orderId=... untuk tracking; kalau Lynk ignore, minimal user balik ke status page.
-    const lynkUrl = `https://lynk.id/ruangsistemhidup?orderId=${encodeURIComponent(orderId)}`;
+    // Status page untuk polling
+    const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "";
+    const statusUrl = `${baseUrl}/status?orderId=${encodeURIComponent(orderId)}`;
 
-    // URL status untuk user setelah bayar (kita tampilkan)
-    const statusUrl = `${process.env.SITE_URL}/status?orderId=${encodeURIComponent(orderId)}`;
+    // OPTIONAL: kalau kamu punya payment link Lynk yang bisa dikasih param orderId
+    // Misal: https://lynk.id/ruangsistemhidup/checkout?orderId=....
+    const paymentBase = process.env.LYNK_PAYMENT_BASE_URL; // optional
+    const paymentUrl = paymentBase ? `${paymentBase}?orderId=${encodeURIComponent(orderId)}` : undefined;
 
-    return NextResponse.json({
-      orderId,
-      lynkUrl,
-      statusUrl,
-    });
-  } catch (e) {
+    return NextResponse.json({ orderId, statusUrl, paymentUrl });
+  } catch (e: any) {
     console.error(e);
     return NextResponse.json({ error: "Server error" }, { status: 500 });
   }
