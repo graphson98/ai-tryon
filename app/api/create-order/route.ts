@@ -5,9 +5,22 @@ import { getRedis, orderKey } from "@/lib/redis";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// Biar errornya rapi & kebaca
 function jsonError(message: string, extra?: any, status = 400) {
   return NextResponse.json({ ok: false, error: message, ...extra }, { status });
+}
+
+function normalizeCategory(input: any): "KAOS_KEMEJA" | "MUKENA" | null {
+  const v = String(input ?? "").trim();
+
+  // sudah benar
+  if (v === "KAOS_KEMEJA" || v === "MUKENA") return v;
+
+  // kemungkinan dari UI (label)
+  const lower = v.toLowerCase();
+  if (lower.includes("kaos") || lower.includes("kemeja")) return "KAOS_KEMEJA";
+  if (lower.includes("mukena")) return "MUKENA";
+
+  return null;
 }
 
 function extFromMime(mime: string) {
@@ -20,122 +33,139 @@ function extFromMime(mime: string) {
 }
 
 function bufferToBase64(buffer: ArrayBuffer) {
-  // Node runtime aman pakai Buffer
   return Buffer.from(buffer).toString("base64");
 }
 
-async function readBodySmart(req: Request): Promise<{
-  mode: "json" | "formdata";
-  raw: any;
-}> {
-  // 1) coba JSON dulu
-  try {
-    const j = await req.json();
-    return { mode: "json", raw: j };
-  } catch {
-    // 2) kalau bukan JSON, coba form-data
-    const fd = await req.formData();
-    const obj: any = {};
+async function parseRequestBody(req: Request) {
+  const ct = req.headers.get("content-type") || "";
 
+  // ✅ Kalau JSON, parse JSON saja (jangan coba formData)
+  if (ct.includes("application/json")) {
+    const raw = await req.json().catch(() => null);
+    return { mode: "json" as const, raw };
+  }
+
+  // ✅ Kalau multipart/form-data, parse formData saja
+  if (ct.includes("multipart/form-data")) {
+    const fd = await req.formData();
+    const raw: any = {};
+
+    // ambil field string
     for (const [k, v] of fd.entries()) {
-      // kalau string, simpan string
-      if (typeof v === "string") obj[k] = v;
+      if (typeof v === "string") raw[k] = v;
     }
 
-    // coba ambil file dari beberapa kemungkinan key
+    // ambil file dari beberapa key umum
     const fileKeys = ["file", "image", "photo", "pakaian", "garment"];
     let file: File | null = null;
+    let usedKey: string | null = null;
 
     for (const key of fileKeys) {
       const maybe = fd.get(key);
       if (maybe && typeof maybe !== "string") {
         file = maybe as File;
-        obj.__fileKey = key;
+        usedKey = key;
         break;
       }
     }
 
-    // kalau user sudah kirim imageBase64 via formdata
+    raw.__fileKey = usedKey;
+
+    // kalau ada imageBase64 string langsung
     const imageBase64Str = fd.get("imageBase64");
     if (typeof imageBase64Str === "string" && imageBase64Str.trim()) {
-      obj.imageBase64 = imageBase64Str.trim();
+      raw.imageBase64 = imageBase64Str.trim();
     }
 
     // kalau ada file, convert ke base64
     if (file) {
-      // Safety limit biar ga kejadian 413 / kebesaran
-      // (bisa kamu naikin kalau perlu)
-      const MAX_BYTES = 4 * 1024 * 1024; // 4MB
+      const MAX_BYTES = 6 * 1024 * 1024; // 6MB biar aman
       if (file.size > MAX_BYTES) {
-        throw Object.assign(new Error("FILE_TOO_LARGE"), {
-          code: "FILE_TOO_LARGE",
-          size: file.size,
-          max: MAX_BYTES,
-          name: file.name,
-          type: file.type,
-        });
+        return {
+          mode: "formdata" as const,
+          raw,
+          fileTooLarge: { size: file.size, max: MAX_BYTES, name: file.name, type: file.type },
+        };
       }
 
       const ab = await file.arrayBuffer();
       const base64 = bufferToBase64(ab);
       const ext = extFromMime(file.type);
 
-      // Simpan dengan prefix data URL biar jelas mimetype-nya (opsional)
-      obj.imageBase64 = `data:image/${ext};base64,${base64}`;
-      obj.__fileMeta = {
-        name: file.name,
-        type: file.type,
-        size: file.size,
-      };
+      // simpan dengan prefix data url supaya panjang & jelas mimetype
+      raw.imageBase64 = `data:image/${ext};base64,${base64}`;
+      raw.__fileMeta = { name: file.name, type: file.type, size: file.size };
     }
 
-    return { mode: "formdata", raw: obj };
+    return { mode: "formdata" as const, raw };
   }
+
+  // fallback: coba json (kalau text/plain dsb)
+  const raw = await req.json().catch(() => null);
+  return { mode: "unknown" as const, raw };
 }
 
 export async function POST(req: Request) {
   try {
-    const { mode, raw } = await readBodySmart(req);
+    const parsedBody = await parseRequestBody(req);
 
-    // Normalisasi key yang sering beda-beda di frontend
-    // (biar schema kamu tetap kepake)
+    // handle file kebesaran
+    if ((parsedBody as any).fileTooLarge) {
+      return jsonError(
+        "File terlalu besar (maks 6MB). Kompres / kecilkan dulu.",
+        { detail: (parsedBody as any).fileTooLarge },
+        413
+      );
+    }
+
+    const { mode, raw } = parsedBody as { mode: string; raw: any };
+
+    if (!raw) {
+      return jsonError("Body kosong / tidak terbaca", { mode }, 400);
+    }
+
+    // normalisasi key yang sering beda
     const body = {
-      email: raw.email ?? raw.to,
-      category: raw.category ?? raw.kategori ?? raw.type,
+      email: raw.email ?? raw.to ?? raw.customerEmail,
+      category: normalizeCategory(raw.category ?? raw.kategori ?? raw.type),
       imageBase64: raw.imageBase64 ?? raw.image_base64,
     };
 
-    // Validasi pakai schema kamu
-    const parsed = CreateOrderSchema.safeParse(body);
-
-    if (!parsed.success) {
+    // category wajib valid
+    if (!body.category) {
       return jsonError(
-        "Input tidak valid",
+        "Kategori tidak valid",
         {
           mode,
-          issues: parsed.error.issues,
-          receivedKeys: Object.keys(raw || {}),
-          receivedNormalized: body,
-          hint:
-            "Pastikan frontend mengirim email, category, dan imageBase64 (atau kirim file via FormData key: file/image/photo/pakaian).",
-          fileMeta: raw.__fileMeta,
-          fileKeyUsed: raw.__fileKey,
+          receivedCategory: raw.category ?? raw.kategori ?? raw.type,
+          expected: ["KAOS_KEMEJA", "MUKENA"],
         },
         400
       );
     }
 
-    const { email, category, imageBase64 } = parsed.data;
-
-    // Pastikan imageBase64 ada & bukan kosong
-    if (!imageBase64 || String(imageBase64).trim().length < 20) {
-      return jsonError("imageBase64 kosong / tidak terbaca", { mode }, 400);
+    // validasi final pakai schema kamu
+    const ok = CreateOrderSchema.safeParse(body);
+    if (!ok.success) {
+      return jsonError(
+        "Input tidak valid",
+        {
+          mode,
+          issues: ok.error.issues,
+          receivedKeys: Object.keys(raw || {}),
+          receivedNormalized: body,
+          fileMeta: raw.__fileMeta,
+          fileKeyUsed: raw.__fileKey,
+          hint: "Frontend wajib kirim email + category + foto (file upload atau imageBase64).",
+        },
+        400
+      );
     }
 
+    const { email, category, imageBase64 } = ok.data;
+
     const redis = getRedis();
-    const orderId = `ORD-${Date.now()}-${Math.random()
-      .toString(16)
-      .slice(2, 8)}`.toUpperCase();
+    const orderId = `ORD-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`.toUpperCase();
 
     await redis.hset(orderKey(orderId), {
       status: "CREATED",
@@ -148,22 +178,9 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ ok: true, orderId });
   } catch (e: any) {
-    // Khusus file kebesaran
-    if (e?.code === "FILE_TOO_LARGE" || e?.message === "FILE_TOO_LARGE") {
-      return jsonError(
-        "File terlalu besar (maks 4MB). Kompres / kecilkan dulu.",
-        { detail: { size: e.size, max: e.max, name: e.name, type: e.type } },
-        413
-      );
-    }
-
     console.error("[create-order] error:", e);
     return NextResponse.json(
-      {
-        ok: false,
-        error: "Server error",
-        detail: String(e?.message || e),
-      },
+      { ok: false, error: "Server error", detail: String(e?.message || e) },
       { status: 500 }
     );
   }
