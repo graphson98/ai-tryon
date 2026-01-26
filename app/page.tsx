@@ -16,18 +16,9 @@ export default function HomePage() {
 
   const canSubmit = useMemo(() => {
     const okEmail = email.includes("@") && email.includes(".");
-    return okEmail && !!file && !loading;
-  }, [email, file, loading]);
-
-  function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = reject;
-    reader.readAsDataURL(file); // hasil: "data:image/png;base64,...."
-  });
-}
-
+    const okCategory = category === "KAOS_KEMEJA" || category === "MUKENA";
+    return okEmail && okCategory && !!file && !loading;
+  }, [email, category, file, loading]);
 
   async function handleCreateOrder() {
     setMsg("");
@@ -36,42 +27,60 @@ export default function HomePage() {
 
     if (!file) return setMsg("Pilih foto pakaian dulu ya.");
     if (!email) return setMsg("Email wajib diisi.");
-    if (!email.includes("@")) return setMsg("Email belum valid.");
+    if (!email.includes("@") || !email.includes(".")) return setMsg("Email belum valid.");
+    if (!(category === "KAOS_KEMEJA" || category === "MUKENA")) return setMsg("Kategori tidak valid.");
 
     try {
       setLoading(true);
       setMsg("Menyiapkan order...");
 
-      const base64 = await fileToBase64(file);
+      // ✅ Kirim sebagai multipart/form-data (bukan JSON)
+      const fd = new FormData();
+      fd.append("email", email.trim());
+      fd.append("category", category);
+      fd.append("file", file); // ✅ KEY PENTING: "file"
 
       const res = await fetch("/api/create-order", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email,
-          category,
-          imageBase64: base64,
-        }),
+        body: fd,
       });
 
-      const raw = await res.text();
+      // ✅ Parse JSON aman (kalau bukan JSON, kasih potongan text)
       let data: any = null;
+      const text = await res.text();
       try {
-        data = JSON.parse(raw);
+        data = text ? JSON.parse(text) : null;
       } catch {
-        throw new Error(`Response bukan JSON: ${raw.slice(0, 120)}...`);
+        data = { ok: false, error: "Response bukan JSON", detail: text?.slice(0, 200) };
       }
 
-      if (!res.ok) {
-        throw new Error(data?.error || "Gagal membuat order.");
+      if (!res.ok || !data?.ok) {
+        // tampilkan error detail dari server biar jelas
+        const issues =
+          Array.isArray(data?.issues) && data.issues.length
+            ? ` | issues: ${data.issues.map((i: any) => i?.message).join(", ")}`
+            : "";
+
+        const detail = data?.detail ? ` | detail: ${String(data.detail).slice(0, 160)}` : "";
+        throw new Error((data?.error || `Gagal membuat order (HTTP ${res.status})`) + issues + detail);
       }
 
-      // Harapnya API mengembalikan { orderId, paymentUrl }
+      // Harapnya API mengembalikan { ok: true, orderId, paymentUrl? }
       setOrderId(data.orderId || "");
       setPaymentUrl(data.paymentUrl || "");
-      setMsg("Order siap ✅ Silakan klik tombol Bayar.");
+
+      if (data.paymentUrl) {
+        setMsg("Order siap ✅ Silakan klik tombol Bayar.");
+      } else {
+        // Kalau paymentUrl memang belum dibuat di backend, minimal redirect ke status
+        setMsg("Order dibuat ✅ (paymentUrl belum ada). Mengarahkan ke status...");
+        setTimeout(() => {
+          window.location.href = `/status?orderId=${encodeURIComponent(data.orderId)}`;
+        }, 600);
+      }
     } catch (e: any) {
       setMsg(e?.message || "Terjadi error.");
+      console.error("create-order error:", e);
     } finally {
       setLoading(false);
     }
@@ -230,7 +239,7 @@ export default function HomePage() {
             </div>
           </section>
 
-          {/* Right: Preview/Steps */}
+          {/* Right: Steps */}
           <section className="rounded-2xl border border-white/10 bg-white/5 p-6">
             <h3 className="text-lg font-semibold">Cara kerja (otomatis)</h3>
 
@@ -268,9 +277,7 @@ export default function HomePage() {
                 >
                   Cek Halaman Status →
                 </a>
-                <span className="text-xs text-neutral-500 self-center">
-                  (nanti orderId asli otomatis)
-                </span>
+                <span className="text-xs text-neutral-500 self-center">(nanti orderId asli otomatis)</span>
               </div>
             </div>
           </section>
