@@ -19,14 +19,15 @@ export default function HomePage() {
     return okEmail && !!file && !loading;
   }, [email, file, loading]);
 
-  async function toBase64(f: File) {
-    return new Promise<string>((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(String(r.result));
-      r.onerror = reject;
-      r.readAsDataURL(f);
-    });
-  }
+  function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = reject;
+    reader.readAsDataURL(file); // hasil: "data:image/png;base64,...."
+  });
+}
+
 
   async function handleCreateOrder() {
     setMsg("");
@@ -41,7 +42,7 @@ export default function HomePage() {
       setLoading(true);
       setMsg("Menyiapkan order...");
 
-      const base64 = await toBase64(file);
+      const base64 = await fileToBase64(file);
 
       const res = await fetch("/api/create-order", {
         method: "POST",
