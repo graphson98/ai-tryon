@@ -246,7 +246,6 @@ export default function HomePage() {
             <div className="mt-4 space-y-3">
               {[
                 { t: "Upload foto pakaian", d: "Pilih foto yang jelas dan utuh." },
-                { t: "Bayar via Lynk", d: "Selesai bayar, webhook memicu proses." },
                 { t: "AI generate hasil", d: "Proses berjalan otomatis di server." },
                 { t: "Hasil dikirim email", d: "Link hasil masuk ke email kamu." },
               ].map((s, i) => (
